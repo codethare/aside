@@ -786,6 +786,16 @@ fn fractional_buffer_scale(preferred: u32) -> u32 {
     preferred.div_ceil(120).max(1)
 }
 
+/// Whether a surface of `next` size, at its place on the output, still holds a pointer
+/// at `at`, which is its position in the surface's own coordinates at the `now` size.
+/// The surface is centred horizontally and hangs from a fixed bottom margin, so the
+/// bottom edge does not move and the left edge comes in by half the width it lost.
+fn keeps_pointer(at: (f64, f64), now: (u32, u32), next: (u32, u32)) -> bool {
+    let from_bottom = now.1 as f64 - at.1;
+    let from_left = at.0 - (now.0 as f64 - next.0 as f64) / 2.0;
+    from_bottom < next.1 as f64 && (0.0..next.0 as f64).contains(&from_left)
+}
+
 /// The two card rectangles in surface coordinates. Wayland's default input region is
 /// the whole surface; this keeps the shadow margin and the gap between the cards from
 /// swallowing clicks meant for a window seen through them.
@@ -1929,17 +1939,53 @@ impl State {
     /// change is painted inside the larger of the two shapes, so the surface is
     /// resized once per transition rather than per frame.
     fn target_size(&self) -> (u32, u32) {
+        self.size_at(self.size)
+    }
+
+    /// The panel's size at a box factor: `target_size` with the factor as an argument, so
+    /// a size that does not fit yet can be measured before it is taken.
+    fn size_at(&self, size: f32) -> (u32, u32) {
         match self.morph.filter(|_| self.morphing()) {
-            Some(m) => morph_size(m.from, m.to, self.output_h, self.drag.bottom, self.size),
+            Some(m) => morph_size(m.from, m.to, self.output_h, self.drag.bottom, size),
             None => match self.shape {
                 panel::State::Bar => {
-                    size_for(Phase::Thinking, self.output_h, self.drag.bottom, self.size)
+                    size_for(Phase::Thinking, self.output_h, self.drag.bottom, size)
                 }
                 panel::State::Replies => {
-                    size_for(Phase::Answering, self.output_h, self.drag.bottom, self.size)
+                    size_for(Phase::Answering, self.output_h, self.drag.bottom, size)
                 }
             },
         }
+    }
+
+    /// The smallest size at or below `next` whose surface still holds the pointer. A
+    /// pinch never moves the pointer, so a surface that shrinks out from under it is
+    /// handed to the window below and the rest of the gesture goes there; the box stops
+    /// at the pointer instead.
+    fn shrink_holding_pointer(&self, next: f32) -> f32 {
+        if next >= self.size {
+            return next;
+        }
+        let now = surface_size((self.width, self.height));
+        let at = self.pointer_at;
+        if !(0.0..now.0 as f64).contains(&at.0) || !(0.0..now.1 as f64).contains(&at.1) {
+            return next; // the pointer is not on the panel: there is nothing to keep
+        }
+        if keeps_pointer(at, now, surface_size(self.size_at(next))) {
+            return next;
+        }
+        // The surface only grows with the size, so the answer lies between the two: halve
+        // until the step is under the size the panel can show.
+        let (mut small, mut holds) = (next, self.size);
+        for _ in 0..12 {
+            let mid = (small + holds) / 2.0;
+            if keeps_pointer(at, now, surface_size(self.size_at(mid))) {
+                holds = mid;
+            } else {
+                small = mid;
+            }
+        }
+        holds
     }
 
     /// How far the shape change has got, if one is running.
@@ -3078,7 +3124,9 @@ impl State {
         // A pinch that has been gathering factors since the last frame: one resize, one
         // repaint and one input region for the whole batch.
         if let Some(scale) = take_pinch(&mut self.pinch_scale) {
-            self.set_size(self.size * scale);
+            // The shrink stops at the pointer: past it the gesture is the window's.
+            let next = clamped_size(self.size * scale, size_cap(self.output_h, self.output_w));
+            self.set_size(self.shrink_holding_pointer(next));
         }
         self.refresh_waiting_label();
         if let Some(pasting) = self.pasting.as_ref() {
@@ -4200,6 +4248,7 @@ impl PointerHandler for State {
             match event.kind {
                 // Where the press lands decides the gesture: on a reply line it
                 // selects text, anywhere else it will move the panel.
+                PointerEventKind::Enter { .. } => self.pointer_at = event.position,
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
                     self.press = Some(event.position);
                     self.press_on(event.position);
@@ -5862,6 +5911,32 @@ mod tests {
             take_pinch(&mut scale),
             None,
             "and the accumulator starts over"
+        );
+    }
+
+    /// A pinch never moves the pointer, so a surface that shrinks past it hands the rest
+    /// of the gesture to the window below: the box has to stop where the pointer still
+    /// has panel under it.
+    #[test]
+    fn a_shrinking_panel_stops_at_the_pointer() {
+        let now = (692u32, 508u32);
+        let at = (300.0, 408.0); // 100 px above the bottom edge, 300 px in from the left
+        assert!(keeps_pointer(at, now, now), "the place it is at now");
+        assert!(
+            keeps_pointer(at, now, (692, 120)),
+            "a pointer low down survives a short panel"
+        );
+        assert!(
+            !keeps_pointer(at, now, (692, 100)),
+            "a top edge that reaches the pointer is the end of it"
+        );
+        // The left edge comes in by half the width lost, so a pointer near it falls out
+        // of that side first.
+        let near_left = (20.0, 408.0);
+        assert!(keeps_pointer(near_left, now, (660, 508)));
+        assert!(
+            !keeps_pointer(near_left, now, (600, 508)),
+            "a left edge that passes the pointer is the end of it"
         );
     }
 
