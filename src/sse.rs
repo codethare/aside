@@ -6,6 +6,8 @@
 //! carrying `reasoning_content`, and a terminal `data: [DONE]`. Everything not
 //! `data:` is ignored, and a frame with no text in it produces no text.
 
+use crate::json::{self, Value};
+
 /// What one `push` produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -13,6 +15,8 @@ pub enum Event {
     Delta(String),
     /// The provider reported an error inside the stream.
     Error(String),
+    /// A piece of a tool call the model asked for.
+    ToolCall(ToolDelta),
     /// The provider said the answer is over.
     Done,
 }
@@ -132,6 +136,9 @@ impl Reader {
         {
             out.push(Event::Delta(content));
         }
+        if payload.contains("\"tool_calls\"") {
+            out.extend(tool_call_deltas(payload).into_iter().map(Event::ToolCall));
+        }
     }
 }
 
@@ -158,6 +165,50 @@ fn error_message(payload: &str) -> Option<String> {
 /// provider streams before the answer — is not mistaken for it.
 pub fn content_field(payload: &str) -> Option<String> {
     string_field(payload, "content")
+}
+
+/// One delta of a tool call the model asked for: the first chunk of a call carries
+/// its index and id and name, the ones after carry pieces of its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDelta {
+    pub index: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arguments: String,
+}
+
+/// The `tool_calls` array inside the first choice's delta, if the frame has one.
+fn tool_call_deltas(payload: &str) -> Vec<ToolDelta> {
+    let Some(doc) = json::parse(payload) else {
+        return Vec::new();
+    };
+    let Some(calls) = doc
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("delta"))
+        .and_then(|delta| delta.get("tool_calls"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    calls
+        .iter()
+        .map(|call| {
+            let function = call.get("function");
+            ToolDelta {
+                index: call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                id: call.str_field("id").map(str::to_string),
+                name: function
+                    .and_then(|f| f.str_field("name"))
+                    .map(str::to_string),
+                arguments: function
+                    .and_then(|f| f.str_field("arguments"))
+                    .unwrap_or("")
+                    .to_string(),
+            }
+        })
+        .collect()
 }
 
 /// The value of the first `"key": "..."` in `payload`, whatever the nesting:
@@ -475,5 +526,80 @@ mod tests {
             &[b"data: {\"choices\":[{\"delta\":{\"content\":\"an error happened\"}}]}\n"],
         );
         assert_eq!(events, vec![Event::Delta("an error happened".to_string())]);
+    }
+
+    /// Shapes captured from the live provider on the first tool-call probe: the
+    /// first chunk names the call, the next chunks extend its arguments, and the
+    /// closing chunk has `finish_reason` and no tool_calls.
+    const CALL_START: &str = r#"data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"web_search","arguments":""}}]}}]}"#;
+    const CALL_ARGS_1: &str = r#"data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{\"query\": \"weather in Paris"}}]}}]}"#;
+    const CALL_ARGS_2: &str = r#"data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":" today\"}"}}]}}]}"#;
+    const CALL_DONE: &str =
+        r#"data: {"id":"c1","choices":[{"index":0,"finish_reason":"tool_calls","delta":{}}]}"#;
+
+    #[test]
+    fn a_tool_call_is_assembled_from_its_chunks() {
+        let mut r = Reader::default();
+        let events = feed(
+            &mut r,
+            &[
+                (CALL_START.to_string() + "\n").as_bytes(),
+                (CALL_ARGS_1.to_string() + "\n").as_bytes(),
+                (CALL_ARGS_2.to_string() + "\n").as_bytes(),
+                (CALL_DONE.to_string() + "\n").as_bytes(),
+                b"data: [DONE]\n",
+            ],
+        );
+        assert_eq!(
+            events,
+            vec![
+                Event::ToolCall(ToolDelta {
+                    index: 0,
+                    id: Some("call_abc".to_string()),
+                    name: Some("web_search".to_string()),
+                    arguments: String::new(),
+                }),
+                Event::ToolCall(ToolDelta {
+                    index: 0,
+                    id: None,
+                    name: None,
+                    arguments: "{\"query\": \"weather in Paris".to_string(),
+                }),
+                Event::ToolCall(ToolDelta {
+                    index: 0,
+                    id: None,
+                    name: None,
+                    arguments: " today\"}".to_string(),
+                }),
+                Event::Done,
+            ]
+        );
+    }
+
+    #[test]
+    fn two_calls_in_one_chunk_keep_their_indexes() {
+        let mut r = Reader::default();
+        let events = feed(
+            &mut r,
+            &[b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{}\"}},{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{}\"}}]}}]}\n"],
+        );
+        assert_eq!(events.len(), 2);
+        assert!(
+            matches!(&events[0], Event::ToolCall(c) if c.index == 0 && c.id.as_deref() == Some("a"))
+        );
+        assert!(
+            matches!(&events[1], Event::ToolCall(c) if c.index == 1 && c.id.as_deref() == Some("b"))
+        );
+    }
+
+    #[test]
+    fn a_content_frame_has_no_tool_calls() {
+        let mut r = Reader::default();
+        let events = feed(&mut r, &[(CONTENT.to_string() + "\n").as_bytes()]);
+        assert_eq!(
+            events,
+            vec![Event::Delta("Hello".to_string())],
+            "content alone is not a call"
+        );
     }
 }

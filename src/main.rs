@@ -7,12 +7,14 @@ mod control;
 mod feed;
 mod font;
 mod ime;
+mod json;
 mod layout;
 mod markdown;
 mod panel;
 mod provider;
 mod render;
 mod sandbox;
+mod search;
 mod sse;
 mod transcript;
 
@@ -316,6 +318,7 @@ fn main() {
             exit(2);
         }
     };
+    let exa = search::key();
     let config = match provider::resolve(
         flag("--model").as_deref(),
         flag("--base-url").as_deref(),
@@ -342,6 +345,7 @@ fn main() {
     if let Err(e) = run(Options {
         config,
         key,
+        exa,
         listener,
         output: flag("--output"),
         animate,
@@ -464,6 +468,9 @@ pub const CONFIGURE_TIMEOUT_S: u64 = 5;
 struct Options {
     config: provider::Config,
     key: String,
+    /// `EXA_API_KEY`: the key for the model's `web_search` tool. Absent means the
+    /// tool is not offered at all.
+    exa: Option<String>,
     listener: Option<std::os::unix::net::UnixListener>,
     /// `--output`: the output to pin the panel to, by name.
     output: Option<String>,
@@ -490,6 +497,7 @@ fn run(options: Options) -> Result<(), String> {
     let Options {
         config,
         key,
+        exa,
         listener,
         output,
         animate,
@@ -624,6 +632,7 @@ fn run(options: Options) -> Result<(), String> {
         gesture_pointer: None,
         config,
         key,
+        exa,
     };
     // Before anything is committed: the output list. It says which output the surface
     // belongs on and how tall the screen is, and both are decided by the surface's own
@@ -1931,6 +1940,8 @@ struct State {
     text_input: Option<ZwpTextInputV3>,
     config: provider::Config,
     key: String,
+    /// The key for the model's `web_search` tool, from `EXA_API_KEY` only.
+    exa: Option<String>,
 }
 
 impl State {
@@ -2513,6 +2524,7 @@ impl State {
             font,
             config,
             key,
+            exa,
             request,
             viewport,
             highlight,
@@ -2523,7 +2535,7 @@ impl State {
         // Old turns are dropped before the body is built: a long session must not
         // grow the request or the text kept for it without bound.
         let cut = transcript.enforce_context_cap(transcript::CONTEXT_CAP);
-        let outcome = Request::start(config, key, &transcript.request_turns());
+        let outcome = Request::start(config, key, exa.as_deref(), &transcript.request_turns());
         let started = match outcome {
             Ok(started) => {
                 *request = Some(started);
@@ -3230,7 +3242,8 @@ impl State {
                     self.dirty = true;
                 }
                 if !open.running() {
-                    let close = open.finish(transcript, font, max_w);
+                    let close = open.finish();
+                    let notes = open.take_notes();
                     self.request = None;
                     // A failure gives the question back to the line instead of
                     // drawing it out of the bar; every other ending lets it go.
@@ -3242,6 +3255,12 @@ impl State {
                         }
                         Close::Truncated(note) => transcript.cancel(&note, font, max_w),
                         Close::Failed(message) => transcript.fail(&message, font, max_w),
+                    }
+                    // A search's failure and the sources it found sit under the answer,
+                    // so they go in once it is closed: a note is the tail block the
+                    // transcript settles.
+                    for note in notes {
+                        transcript.add_note(&note, font, max_w);
                     }
                     if std::mem::take(context_cut) {
                         transcript.add_note(&context_cut_note(), font, max_w);

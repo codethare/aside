@@ -4,7 +4,9 @@
 use crate::font::PanelFont;
 use crate::layout::Blocks;
 use crate::markdown::Layout;
-use crate::provider::{Role, Turn};
+#[cfg(test)]
+use crate::provider::Role;
+use crate::provider::Turn;
 
 /// Most of one answer the panel keeps. A provider can stream far more than a
 /// panel can show, and the whole thing is laid out in memory.
@@ -429,14 +431,8 @@ impl Transcript {
                     if let Some(question) = pending.take()
                         && !question.trim().is_empty()
                     {
-                        turns.push(Turn {
-                            role: Role::User,
-                            text: question,
-                        });
-                        turns.push(Turn {
-                            role: Role::Assistant,
-                            text: answer.to_string(),
-                        });
+                        turns.push(Turn::user(question));
+                        turns.push(Turn::assistant(answer));
                     }
                 }
                 _ => {}
@@ -446,10 +442,7 @@ impl Transcript {
         if let Some(question) = pending
             && !question.trim().is_empty()
         {
-            turns.push(Turn {
-                role: Role::User,
-                text: question,
-            });
+            turns.push(Turn::user(question));
         }
         turns
     }

@@ -75,6 +75,8 @@ opens. The credential is environment-only:
 export OPENCODE_API_KEY=...
 ```
 
+
+`EXA_API_KEY` is optional and enables the model's `web_search` tool: the panel declares one function to the provider, runs each query the model asks for against Exa's search API (`api.exa.ai/search`, five hits, 1200 characters each), and hands the hits back as the tool result — up to four searches per answer. Without the variable no tool is declared and nothing is sent to Exa. What it found is listed under the answer as a `Sources:` note, one `title - url` line per unique hit in search order; a failed search is its own note under the answer and the answer still finishes.
 Flags override both: `--model`, `--base-url`, `--proxy`. `--output NAME` pins the
 panel to one output by name; without it the compositor places it, which on
 Hyprland is the focused monitor — with several outputs and no name, a click on
@@ -314,11 +316,14 @@ are load-bearing: on a merged-`/usr` system, binding only `/usr` means nothing
 executes at all. When the sandbox cannot start, no request is sent and no
 unsandboxed `curl` is run.
 
-The API key travels in the curl configuration on stdin (`-K -`), so the process
-table shows `bwrap … curl -N -K -` and nothing more. Verified during a live
-request: 58 processes inspected, none with the key in its `argv`.
+A search request is the same sandbox around the same `curl`: its key travels in the
+curl configuration on stdin (`-K -`) alongside the provider's, so the process table
+shows `bwrap … curl -N -K -` and nothing more. Verified during a live request: 58
+processes inspected, none with the key in its `argv`.
 
 What this does **not** cover:
+
+- With `EXA_API_KEY` set, the search service sees each query the model sends it.
 
 - The network is reachable without restriction: the provider sees the question,
   and so does anything able to intercept the connection.

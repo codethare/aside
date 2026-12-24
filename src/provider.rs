@@ -254,17 +254,72 @@ pub fn parse_config(text: &str) -> Result<Vec<(String, String)>, (usize, String)
     Ok(out)
 }
 
+/// One function call the model asked for: the id the tool message answers, the
+/// function's name, and its arguments as the JSON text the model wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
 /// One conversation turn, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turn {
     pub role: Role,
     pub text: String,
+    /// The tool calls an assistant turn asked for; empty for every other turn.
+    pub calls: Vec<Call>,
+    /// For a tool turn: the call it answers.
+    pub answers: Option<String>,
+}
+
+impl Turn {
+    pub fn user(text: impl Into<String>) -> Turn {
+        Turn {
+            role: Role::User,
+            text: text.into(),
+            calls: Vec::new(),
+            answers: None,
+        }
+    }
+
+    pub fn assistant(text: impl Into<String>) -> Turn {
+        Turn {
+            role: Role::Assistant,
+            text: text.into(),
+            calls: Vec::new(),
+            answers: None,
+        }
+    }
+
+    /// An assistant turn that asked for tools: the calls the model wants run.
+    pub fn asked(calls: Vec<Call>) -> Turn {
+        Turn {
+            role: Role::Assistant,
+            text: String::new(),
+            calls,
+            answers: None,
+        }
+    }
+
+    /// A tool turn: the result for the call `id`, as the model reads it.
+    pub fn answered(id: &str, text: impl Into<String>) -> Turn {
+        Turn {
+            role: Role::Tool,
+            text: text.into(),
+            calls: Vec::new(),
+            answers: Some(id.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     User,
     Assistant,
+    /// A tool result, answering one call of the assistant turn before it.
+    Tool,
 }
 
 impl Role {
@@ -272,16 +327,22 @@ impl Role {
         match self {
             Role::User => "user",
             Role::Assistant => "assistant",
+            Role::Tool => "tool",
         }
     }
 }
 
-/// The OpenAI-compatible request body: the reader's constraints, then this run's turns,
-/// in order, streamed.
+/// The tool the model may call when a search key is configured. Its arguments
+/// are a JSON object with one required string.
+const SEARCH_TOOL: &str = "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"description\":\"Search the public web for current information. Returns the top results with their titles, URLs, publication dates and extracted page text.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"The search query.\"}},\"required\":[\"query\"]}}}]";
+
+/// The OpenAI-compatible request body: the reader's constraints, then this run's
+/// turns in order, the search tool when `web_search` is set, streamed.
 pub fn request_body(
     turns: &[Turn],
     model: &str,
     instructions: Option<&str>,
+    web_search: bool,
 ) -> Result<String, String> {
     let mut body = String::with_capacity(256);
     body.push_str("{\"model\":\"");
@@ -299,13 +360,46 @@ pub fn request_body(
     for turn in turns {
         body.push_str(sep);
         sep = ",";
-        body.push_str("{\"role\":\"");
-        body.push_str(turn.role.wire());
-        body.push_str("\",\"content\":\"");
-        body.push_str(&escape_json(&turn.text)?);
-        body.push_str("\"}");
+        match turn.role {
+            Role::Tool => {
+                body.push_str("{\"role\":\"tool\",\"tool_call_id\":\"");
+                body.push_str(&escape_json(turn.answers.as_deref().unwrap_or(""))?);
+                body.push_str("\",\"content\":\"");
+                body.push_str(&escape_json(&turn.text)?);
+                body.push_str("\"}");
+            }
+            Role::User | Role::Assistant => {
+                body.push_str("{\"role\":\"");
+                body.push_str(turn.role.wire());
+                body.push_str("\",\"content\":\"");
+                body.push_str(&escape_json(&turn.text)?);
+                body.push('"');
+                if !turn.calls.is_empty() {
+                    body.push_str(",\"tool_calls\":[");
+                    for (i, call) in turn.calls.iter().enumerate() {
+                        if i > 0 {
+                            body.push(',');
+                        }
+                        body.push_str("{\"id\":\"");
+                        body.push_str(&escape_json(&call.id)?);
+                        body.push_str("\",\"type\":\"function\",\"function\":{\"name\":\"");
+                        body.push_str(&escape_json(&call.name)?);
+                        body.push_str("\",\"arguments\":\"");
+                        body.push_str(&escape_json(&call.arguments)?);
+                        body.push_str("\"}}");
+                    }
+                    body.push(']');
+                }
+                body.push('}');
+            }
+        }
     }
-    body.push_str("],\"stream\":true}");
+    body.push(']');
+    if web_search {
+        body.push(',');
+        body.push_str(SEARCH_TOOL);
+    }
+    body.push_str(",\"stream\":true}");
     Ok(body)
 }
 
@@ -574,22 +668,13 @@ mod tests {
     #[test]
     fn the_body_carries_the_turns_in_order_and_streams() {
         let turns = vec![
-            Turn {
-                role: Role::User,
-                text: "why".to_string(),
-            },
-            Turn {
-                role: Role::Assistant,
-                text: "because".to_string(),
-            },
-            Turn {
-                role: Role::User,
-                text: "and 折行?".to_string(),
-            },
+            Turn::user("why"),
+            Turn::assistant("because"),
+            Turn::user("and 折行?"),
         ];
         // No instructions: this is the body the panel sent before the key existed,
         // byte for byte.
-        let body = request_body(&turns, DEFAULT_MODEL, None).expect("escapes");
+        let body = request_body(&turns, DEFAULT_MODEL, None, false).expect("escapes");
         assert_eq!(
             body,
             "{\"model\":\"deepseek/deepseek-v4.1-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"why\"},{\"role\":\"assistant\",\"content\":\"because\"},{\"role\":\"user\",\"content\":\"and 折行?\"}],\"stream\":true}"
@@ -600,17 +685,15 @@ mod tests {
     /// the conversation, so a follow-up is under them too.
     #[test]
     fn the_instructions_lead_the_request_as_a_system_message() {
-        let turns = vec![Turn {
-            role: Role::User,
-            text: "why".to_string(),
-        }];
-        let body = request_body(&turns, "m", Some("Be brief.\nNo preamble.")).expect("escapes");
+        let turns = vec![Turn::user("why")];
+        let body =
+            request_body(&turns, "m", Some("Be brief.\nNo preamble."), false).expect("escapes");
         assert_eq!(
             body,
             "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\\nNo preamble.\"},{\"role\":\"user\",\"content\":\"why\"}],\"stream\":true}"
         );
         // A quote is escaped like any other text, and no raw newline reaches the body.
-        let quoted = request_body(&turns, "m", Some("say \"hi\"")).expect("escapes");
+        let quoted = request_body(&turns, "m", Some("say \"hi\""), false).expect("escapes");
         assert!(quoted.contains("say \\\"hi\\\""), "{quoted}");
         assert!(!quoted.contains('\n'), "{quoted}");
     }
@@ -723,15 +806,8 @@ mod tests {
     fn a_64_kib_question_round_trips_through_both_escaping_layers() {
         let question: String = "折行 \"why\" \\ x\n".repeat(4000);
         assert!(question.len() > 64 * 1024);
-        let body = request_body(
-            &[Turn {
-                role: Role::User,
-                text: question.clone(),
-            }],
-            DEFAULT_MODEL,
-            None,
-        )
-        .expect("escapes");
+        let body = request_body(&[Turn::user(question.clone())], DEFAULT_MODEL, None, false)
+            .expect("escapes");
         let text = curl_config(&Config::default(), "k", &body);
         // The curl layer escapes exactly the JSON layer's backslashes and quotes.
         let escaped = escape_curl_config(&body);
@@ -740,5 +816,69 @@ mod tests {
             escaped.matches("\\\\\"").count(),
             body.matches("\\\"").count()
         );
+    }
+
+    #[test]
+    fn the_search_tool_is_declared_only_when_asked_for() {
+        let turns = vec![Turn::user("what is new?")];
+        let without = request_body(&turns, "m", None, false).expect("escapes");
+        assert!(!without.contains("\"tools\""), "{without}");
+        let with = request_body(&turns, "m", None, true).expect("escapes");
+        let doc = crate::json::parse(&with).expect("the body is JSON");
+        let tool = doc
+            .get("tools")
+            .and_then(|t| t.as_array())
+            .and_then(|t| t.first())
+            .expect("one declared tool");
+        assert_eq!(tool.str_field("type"), Some("function"));
+        let function = tool.get("function").expect("function");
+        assert_eq!(function.str_field("name"), Some("web_search"));
+        let required = function
+            .get("parameters")
+            .and_then(|p| p.get("required"))
+            .and_then(|r| r.as_array())
+            .and_then(|r| r.first())
+            .and_then(|r| r.as_str());
+        assert_eq!(required, Some("query"));
+    }
+
+    #[test]
+    fn a_tool_round_is_sent_with_its_calls_and_their_results() {
+        let turns = vec![
+            Turn::user("who won?"),
+            Turn::asked(vec![Call {
+                id: "call_1".to_string(),
+                name: "web_search".to_string(),
+                arguments: "{\"query\":\"final score\"}".to_string(),
+            }]),
+            Turn::answered("call_1", "[{\"title\":\"t\"}]"),
+        ];
+        let body = request_body(&turns, "m", None, true).expect("escapes");
+        let doc = crate::json::parse(&body).expect("the body is JSON");
+        let messages = doc
+            .get("messages")
+            .and_then(|m| m.as_array())
+            .expect("messages");
+        assert_eq!(messages.len(), 3, "{body}");
+        let assistant = &messages[1];
+        assert_eq!(assistant.str_field("role"), Some("assistant"));
+        assert_eq!(assistant.str_field("content"), Some(""));
+        let call = assistant
+            .get("tool_calls")
+            .and_then(|c| c.as_array())
+            .and_then(|c| c.first())
+            .expect("the call the model asked for");
+        assert_eq!(call.str_field("id"), Some("call_1"));
+        assert_eq!(call.str_field("type"), Some("function"));
+        let function = call.get("function").expect("function");
+        assert_eq!(function.str_field("name"), Some("web_search"));
+        assert_eq!(
+            function.str_field("arguments"),
+            Some("{\"query\":\"final score\"}")
+        );
+        let tool = &messages[2];
+        assert_eq!(tool.str_field("role"), Some("tool"));
+        assert_eq!(tool.str_field("tool_call_id"), Some("call_1"));
+        assert_eq!(tool.str_field("content"), Some("[{\"title\":\"t\"}]"));
     }
 }
