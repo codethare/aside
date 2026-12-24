@@ -1434,6 +1434,17 @@ pub fn light_at(elapsed_ms: u128) -> Option<f32> {
     Some(orbit_at(elapsed_ms.checked_sub(LIGHT_AFTER_MS)?))
 }
 
+/// Where the working light is, given the panel's phase and whether a tool round is
+/// in flight, `elapsed_ms` after the phase began. Before any answer text the light
+/// waits out its grace; through a tool round it is up at once, because the panel is
+/// still waiting on the model and the reader has already seen text arrive.
+fn light_head(phase: Phase, tool_round: bool, elapsed_ms: u128) -> Option<f32> {
+    match phase {
+        Phase::Thinking => light_at(elapsed_ms),
+        Phase::Answering if tool_round => Some(orbit_at(elapsed_ms)),
+        _ => None,
+    }
+}
 /// How long the scroll indicator holds at full ink, and how long it then takes to
 /// fade. An indicator that stays is a mark on the chrome: it shows a moving view.
 const THUMB_HOLD_MS: u128 = 700;
@@ -2154,13 +2165,20 @@ impl State {
         })
     }
 
-    /// Where the light is on the rim, while a request has been open long enough to
-    /// warrant one.
+    /// Whether a tool round is in flight: the model asked for searches and its next
+    /// answer has not started streaming, so thinking is not over.
+    fn tool_round(&self) -> bool {
+        self.request.as_ref().is_some_and(Request::in_tool_round)
+    }
+
+    /// Where the light is on the rim: before any answer text, and through a tool
+    /// round that keeps the wait visible while the replies are already in the box.
     fn head(&self) -> Option<f32> {
-        if self.phase != Phase::Thinking {
-            return None;
-        }
-        light_at(self.phase_start.elapsed().as_millis())
+        light_head(
+            self.phase,
+            self.tool_round(),
+            self.phase_start.elapsed().as_millis(),
+        )
     }
 
     /// How long until the working light comes up, while the request is still too
@@ -5627,6 +5645,34 @@ mod tests {
             Some(0.0),
             "one lap is back where it began"
         );
+    }
+
+    /// A tool round is still thinking: while the model searches, and until it
+    /// answers again, the light stays up over the bar even though the replies are
+    /// already in the box.
+    #[test]
+    fn the_light_stays_up_through_a_tool_round() {
+        assert_eq!(light_head(Phase::Thinking, false, 0), None);
+        assert_eq!(
+            light_head(Phase::Thinking, false, LIGHT_AFTER_MS),
+            Some(0.0)
+        );
+        assert_eq!(
+            light_head(Phase::Answering, false, LIGHT_AFTER_MS * 4),
+            None,
+            "answer text with nothing being fetched ends the wait"
+        );
+        assert_eq!(
+            light_head(Phase::Answering, true, 0),
+            Some(0.0),
+            "a tool round puts the light back at once"
+        );
+        assert_eq!(
+            light_head(Phase::Answering, true, LAP_MS / 4),
+            Some(0.25),
+            "and it runs its lap from there"
+        );
+        assert_eq!(light_head(Phase::Idle, true, 0), None);
     }
 
     /// The scroll indicator holds at full ink while the view is in hand, then goes:

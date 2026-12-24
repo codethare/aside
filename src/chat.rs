@@ -66,6 +66,9 @@ pub struct Request {
     close: Option<Close>,
     /// Whether any answer text arrived in any round.
     text_seen: bool,
+    /// Whether a tool round is in flight: the model asked for searches and its next
+    /// answer has not started streaming. The working light stays up while it is.
+    waiting: bool,
     /// Notes for the transcript under the answer, in the order they happened:
     /// failed searches first, the sources block last.
     notes: Vec<String>,
@@ -156,6 +159,7 @@ impl Request {
             phase: Some(Phase::Stream(stream)),
             close: None,
             text_seen: false,
+            waiting: false,
             notes: Vec::new(),
             sources: Vec::new(),
         })
@@ -174,6 +178,10 @@ impl Request {
             match &mut phase {
                 Phase::Stream(stream) => {
                     changed |= stream.poll(transcript, font, max_w);
+                    if stream.text_seen {
+                        // The answer is moving again: the tool round is over.
+                        self.waiting = false;
+                    }
                     if stream.running() {
                         self.phase = Some(phase);
                         break;
@@ -195,6 +203,9 @@ impl Request {
                                 )));
                                 break;
                             }
+                            // The model asked for tools: from here until its next
+                            // answer text the panel is still thinking.
+                            self.waiting = true;
                             self.messages.push(Turn::asked(calls.clone()));
                             self.pending.extend(calls);
                             self.advance();
@@ -258,7 +269,10 @@ impl Request {
         self.rounds += 1;
         match Stream::start(&self.config, &self.key, &self.messages, self.exa.is_some()) {
             Ok(stream) => self.phase = Some(Phase::Stream(stream)),
-            Err(e) => self.close = Some(Close::Failed(e)),
+            Err(e) => {
+                self.waiting = false;
+                self.close = Some(Close::Failed(e));
+            }
         }
     }
 
@@ -284,6 +298,7 @@ impl Request {
     /// The closing verdict, with the sources block added after any failed search's
     /// own note. An empty last round that followed text is still an answer.
     fn final_close(&mut self, close: Close) -> Close {
+        self.waiting = false;
         let close = match close {
             Close::Empty if self.text_seen => Close::Complete,
             other => other,
@@ -294,6 +309,13 @@ impl Request {
             self.notes.push(note);
         }
         close
+    }
+
+    /// Whether the exchange is in a tool round: the model asked for tools and its
+    /// next answer has not started streaming. The panel keeps the working light up
+    /// for as long as this is true.
+    pub fn in_tool_round(&self) -> bool {
+        self.waiting
     }
 
     /// True while the exchange still has a round or a search in flight.
@@ -309,6 +331,7 @@ impl Request {
             None => {}
         }
         self.phase = None;
+        self.waiting = false;
     }
 
     /// How the exchange ended. Call it once `running` is false.
@@ -1250,6 +1273,7 @@ mod tests {
             })),
             close: None,
             text_seen: false,
+            waiting: false,
             notes: Vec::new(),
             sources: Vec::new(),
         }
@@ -1375,8 +1399,10 @@ mod tests {
         let mut request =
             Request::start(&config, &key, Some(&exa), &turns).expect("the sandbox starts");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        let mut saw_tool_round = false;
         while std::time::Instant::now() < deadline && request.running() {
             request.poll(&mut transcript, &font, 600.0);
+            saw_tool_round |= request.in_tool_round();
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let close = request.finish();
@@ -1394,6 +1420,10 @@ mod tests {
                 .find(|n| n.starts_with("Sources:"))
                 .is_none_or(|block| block.contains("http")),
             "a source has its url: {notes:?}"
+        );
+        assert!(
+            saw_tool_round,
+            "the exchange was between rounds while the search ran"
         );
     }
 }

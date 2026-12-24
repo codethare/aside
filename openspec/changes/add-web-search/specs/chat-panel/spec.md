@@ -27,9 +27,17 @@ that answer and the next question retires it as it retires the answer.
 ### Requirement: A failed search is its own visible note
 
 A search that failed SHALL be shown under the answer as a note naming the cause,
-and MUST NOT be drawn as answer text. While a search is in flight the panel
-SHALL NOT add chrome of its own: the bar's working light keeps running and the
-answer continues when the search returns.
+and MUST NOT be drawn as answer text. While a search is in flight, and until the
+answer it asked for starts streaming, the panel SHALL NOT add chrome of its own:
+the bar's working light SHALL keep running over the bar's rim even after answer
+text has already been drawn, so the reader can see the model is still working.
+The light SHALL go out again when that answer text arrives or the exchange ends,
+and the answer continues when the search returns.
+
+#### Scenario: Answer text before a search
+
+- **WHEN** the model streams some text and then calls `web_search`
+- **THEN** the replies stay on screen and the bar's working light runs round the bar's rim until the next answer text arrives
 
 #### Scenario: Timeout during a search
 

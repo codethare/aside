@@ -25,6 +25,9 @@
 - [x] 5.3 Tests: `plan` refuses a fifth call and unusable arguments without running
       them, the sources block deduplicates by URL in search order, a live test
       (behind `ASIDE_LIVE=1`) answers through a search round
+- [x] 5.4 The working light stays up through a tool round after answer text has
+      arrived (`Request::in_tool_round`, `light_head`) until the next text or the
+      end; test: `the_light_stays_up_through_a_tool_round`
 - [x] 6.1 Update `README.md` (EXA_API_KEY, the tool, the sources note)
-- [x] 6.2 Gate: `cargo test` (304 pass, 3 environment font failures),
-      `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
+- [x] 6.2 Gate: `cargo test`, `cargo fmt --check`,
+      `cargo clippy --all-targets -- -D warnings`

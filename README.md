@@ -108,7 +108,7 @@ band one pixel inside it, and antialiased corners. It has three states:
 | State | Panel size | What is drawn |
 |---|---|---|
 | idle | 640 × 30 | the bar alone |
-| thinking | 640 × 30 | the same bar, with a light running round its rim |
+| thinking | 640 × 30 | the same bar, with a light running round its rim; the light keeps running through a `web_search` round even when the box is already showing text |
 | answering | 640 × (replies + 16 + bar) | the replies above, the bar below |
 
 Two cards of one glass, 16 px apart: the replies in the upper one, the field in
