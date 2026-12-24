@@ -228,8 +228,8 @@ impl Request {
         changed
     }
 
-    /// Take the next pending call: run it as a search, answer it without one, or —
-    /// when none is left — start the next provider round.
+    /// Take the next pending call: run it as a search, answer it without one, or,
+    /// when none is left, start the next provider round.
     fn advance(&mut self) {
         while let Some(call) = self.pending.pop_front() {
             match plan(&call, self.used) {
@@ -256,6 +256,7 @@ impl Request {
                             return;
                         }
                         Err(e) => {
+                            let e = self.redact(e);
                             self.notes.push(format!("search failed: {e}"));
                             self.messages.push(Turn::answered(
                                 &call.id,
@@ -288,6 +289,7 @@ impl Request {
                 }
             }
             Err(e) => {
+                let e = self.redact(e);
                 self.notes.push(format!("search failed: {e}"));
                 self.messages
                     .push(Turn::answered(call_id, format!("the search failed: {e}")));
@@ -303,12 +305,19 @@ impl Request {
             Close::Empty if self.text_seen => Close::Complete,
             other => other,
         };
-        if !matches!(close, Close::Failed(_))
-            && let Some(note) = sources_note(&self.sources)
-        {
+        if let Some(note) = sources_note(&self.sources) {
             self.notes.push(note);
         }
         close
+    }
+
+    /// The search key is dropped from a reason before it goes anywhere: a service
+    /// may echo what it was given, and the credential never reaches the transcript.
+    fn redact(&self, reason: String) -> String {
+        match self.exa.as_deref() {
+            Some(key) => search::redact(reason, key),
+            None => reason,
+        }
     }
 
     /// Whether the exchange is in a tool round: the model asked for tools and its
@@ -378,8 +387,8 @@ struct CallBuf {
 }
 
 impl Stream {
-    /// Start one provider request: a sandboxed curl, with the whole configuration —
-    /// credential included — on its stdin.
+    /// Start one provider request: a sandboxed curl, with the whole configuration
+    /// (credential included) on its stdin.
     fn start(
         config: &Config,
         key: &str,

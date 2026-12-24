@@ -362,7 +362,9 @@ pub fn request_body(
         sep = ",";
         match turn.role {
             Role::Tool => {
-                body.push_str("{\"role\":\"tool\",\"tool_call_id\":\"");
+                body.push_str("{\"role\":\"");
+                body.push_str(turn.role.wire());
+                body.push_str("\",\"tool_call_id\":\"");
                 body.push_str(&escape_json(turn.answers.as_deref().unwrap_or(""))?);
                 body.push_str("\",\"content\":\"");
                 body.push_str(&escape_json(&turn.text)?);

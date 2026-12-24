@@ -151,7 +151,9 @@ it is repeated quick flicks that grow.
 The sizes are the panel's own; the layer surface adds the shadow margin on every
 side and sits that margin inside the visible gap. Only the two cards take pointer
 input: the shadow margin and the 16 px between them are click-through, so a window
-seen there can be clicked and typed into while the panel is up. On a compositor offering
+seen there can be clicked and typed into while the panel is up, except while a
+two-finger pinch is in flight, when the whole surface takes the pointer until the
+fingers lift. On a compositor offering
 `wp_fractional_scale_v1` and `wp_viewporter`, the panel draws at the next integer
 scale and lets the viewport shrink that buffer to the preferred size, so a 1.5×
 output is not an upscaled 1×. The answering panel is a

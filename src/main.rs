@@ -627,7 +627,8 @@ fn run(options: Options) -> Result<(), String> {
         text_input: None,
         gestures,
         pinch: None,
-        pinch_scale: 1.0,
+        pinch_scale: None,
+        pinch_base: SIZE_RESET,
         pinching: false,
         gesture_pointer: None,
         config,
@@ -1070,8 +1071,8 @@ fn morph_size(from: Phase, to: Phase, output_h: Option<u32>, drag: i32, size: f3
 }
 
 /// How tall the replies card is: the room the design gives them, capped by the space
-/// above the bar on the screen — never the gap the panel was dragged to, so moving it
-/// does not resize the answer's box — and by the 64 rows a frame may draw.
+/// above the bar on the screen (never the gap the panel was dragged to, so moving it
+/// does not resize the answer's box) and by the 64 rows a frame may draw.
 fn room_for_replies(output_h: Option<u32>, drag: i32, size: f32) -> u32 {
     let rows = layout::MAX_ROWS as u32 * panel::bar_height();
     reply_cap(output_h, drag, size).min(rows)
@@ -1300,11 +1301,18 @@ fn face_at(next: f32, scale: u32) -> Option<PanelFont> {
     Some(font)
 }
 
-/// The pinch factor gathered since the last frame, taken and reset: `None` when no
-/// gesture has moved the size. One factor per frame is what keeps a touchpad's event
-/// rate out of the resize path.
-fn take_pinch(scale: &mut f32) -> Option<f32> {
-    ((*scale - 1.0).abs() > 1e-4).then(|| std::mem::replace(scale, 1.0))
+/// The pinch scale gathered since the last frame, taken and reset: `None` when no
+/// update has moved it. One resize per frame is what keeps a touchpad's event rate
+/// out of the resize path.
+fn take_pinch(scale: &mut Option<f32>) -> Option<f32> {
+    scale.take()
+}
+
+/// The size a pinch update asks for: the box the gesture began at times the scale
+/// the protocol reports since `begin` (it is absolute, not a step since the last
+/// update, so the same number always means the same fingers apart).
+fn pinched_size(base: f32, scale: f32) -> f32 {
+    base * scale
 }
 
 /// How far the panel's box grows at a time: one keypress, one wheel notch, and the
@@ -1938,10 +1946,14 @@ struct State {
     /// is the only input that scales the panel continuously.
     gestures: Option<ZwpPointerGesturesV1>,
     pinch: Option<ZwpPointerGesturePinchV1>,
-    /// The pinch factors since the last frame, applied as one resize. A touchpad sends an
-    /// update for every few pixels of finger travel, and resizing, repainting and
-    /// re-placing the input region on each one is what made the gesture stutter.
-    pinch_scale: f32,
+    /// The pinch scale since the last frame, absolute since the gesture began (the
+    /// protocol reports the scale from `begin`, not a step since the last update),
+    /// applied as one resize. A touchpad sends an update every few pixels of finger
+    /// travel, and resizing and repainting on each one is what made the gesture
+    /// stutter.
+    pinch_scale: Option<f32>,
+    /// The box size the pinch began at: every update is measured from it.
+    pinch_base: f32,
     /// Whether a pinch is in flight: while the fingers are down the whole surface takes
     /// the pointer, so a cursor over the gap or the shadow margin keeps the gesture.
     pinching: bool,
@@ -2605,6 +2617,7 @@ impl State {
         }
         if let Some(request) = self.request.as_mut() {
             request.cancel();
+            let notes = request.take_notes();
             self.request = None;
             let max_w = self.text_width();
             let State {
@@ -2615,6 +2628,11 @@ impl State {
             } = self;
             if let Some(font) = font.as_ref() {
                 transcript.cancel("cancelled", font, max_w);
+                // What the exchange had to show under the answer (a failed search,
+                // the sources it found) still goes in after it is closed.
+                for note in notes {
+                    transcript.add_note(&note, font, max_w);
+                }
                 if std::mem::take(context_cut) {
                     transcript.add_note(&context_cut_note(), font, max_w);
                 }
@@ -3151,11 +3169,14 @@ impl State {
                 "the compositor did not configure the window within {CONFIGURE_TIMEOUT_S}s"
             ));
         }
-        // A pinch that has been gathering factors since the last frame: one resize, one
-        // repaint and one input region for the whole batch.
+        // A pinch's latest scale since its begin, applied once per frame: one resize,
+        // one repaint and one input region for the whole batch.
         if let Some(scale) = take_pinch(&mut self.pinch_scale) {
             // The shrink stops at the pointer: past it the gesture is the window's.
-            let next = clamped_size(self.size * scale, size_cap(self.output_h, self.output_w));
+            let next = clamped_size(
+                pinched_size(self.pinch_base, scale),
+                size_cap(self.output_h, self.output_w),
+            );
             self.set_size(self.shrink_holding_pointer(next));
         }
         self.refresh_waiting_label();
@@ -4149,16 +4170,20 @@ impl Dispatch<ZwpPointerGesturePinchV1, ()> for State {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            // `scale` is the gesture's own factor relative to the last update: the panel
-            // follows the fingers, and a cancelled gesture leaves it where it got to.
+            // `scale` is the fingers' distance now against where the gesture began:
+            // the protocol reports it absolute, not as a step since the last update.
             pinch::Event::Update { scale, .. } if scale.is_finite() && scale > 0.0 => {
                 // Kept, not applied: the frame tick resizes once for the whole batch.
-                state.pinch_scale *= scale as f32;
+                state.pinch_scale = Some(scale as f32);
             }
             // The whole surface takes the pointer while the fingers are down, and gives
             // it back when they lift: a gesture is not a click, so the click-through
             // margin cannot end one.
             pinch::Event::Begin { .. } => {
+                // Measured from where the box was when the fingers touched down, so a
+                // pinch cancelled part way leaves the panel where it got to.
+                state.pinch_base = state.size;
+                state.pinch_scale = None;
                 state.pinching = true;
                 state.set_input_region();
             }
@@ -4166,6 +4191,7 @@ impl Dispatch<ZwpPointerGesturePinchV1, ()> for State {
             // is over, and the click-through margin comes back.
             pinch::Event::End { .. } => {
                 state.pinching = false;
+                state.pinch_scale = None;
                 state.set_input_region();
             }
             _ => {}
@@ -5290,7 +5316,7 @@ mod tests {
             );
         }
         // A drag up past the point where the room above the bar binds shortens the box;
-        // a drag down never does — the box is the design's room, not a distance that
+        // a drag down never does: the box is the design's room, not a distance that
         // closes as the panel nears the bottom edge.
         let base = bottom_margin(Some(1080), 0);
         assert_eq!(bottom_margin(Some(1080), -100), base - 100);
@@ -5963,19 +5989,40 @@ mod tests {
 
     /// A touchpad sends a pinch update every few pixels of finger travel. They are
     /// gathered and applied as one resize per frame: one buffer, one repaint, one input
-    /// region — which is what the gesture needs to stay smooth.
+    /// region. That is what the gesture needs to stay smooth.
     #[test]
     fn a_pinch_is_applied_once_per_frame() {
-        let mut scale = 1.0;
-        assert_eq!(take_pinch(&mut scale), None, "no movement, no resize");
-        scale *= 1.1;
-        scale *= 1.1;
-        let once = take_pinch(&mut scale).expect("one resize for the whole batch");
-        assert!((once - 1.21).abs() < 1e-4, "both factors, one step: {once}");
+        let mut pending = None;
+        assert_eq!(take_pinch(&mut pending), None, "no update, no resize");
+        // Two updates before the frame: the later absolute scale supersedes the
+        // earlier one instead of being applied on top of it.
+        for update in [1.05, 1.1] {
+            pending = Some(update);
+        }
         assert_eq!(
-            take_pinch(&mut scale),
+            take_pinch(&mut pending),
+            Some(1.1),
+            "the latest scale, one resize for the whole batch"
+        );
+        assert_eq!(
+            take_pinch(&mut pending),
             None,
-            "and the accumulator starts over"
+            "and nothing is left for the next frame"
+        );
+    }
+
+    /// A pinch update's scale is absolute since `begin` (the protocol says so), so
+    /// two updates reporting the same fingers mean the same box, not a squared one.
+    #[test]
+    fn a_pinch_scale_is_measured_from_where_the_gesture_began() {
+        let base = 1.0;
+        let first = pinched_size(base, 1.1);
+        let second = pinched_size(base, 1.1);
+        assert!((first - 1.1).abs() < 1e-6, "{first}");
+        assert!((second - 1.1).abs() < 1e-6, "{second}");
+        assert!(
+            (pinched_size(base, 1.2) - 1.2).abs() < 1e-6,
+            "a wider pinch is 1.2 times where it began"
         );
     }
 

@@ -1,5 +1,5 @@
-//! A small JSON reader: the panel reads two documents — the provider's tool-call
-//! chunks and the search reply — and for those a JSON crate is more surface than
+//! A small JSON reader: the panel reads two documents, the provider's tool-call
+//! chunks and the search reply, and for those a JSON crate is more surface than
 //! the reading needs.
 //!
 //! Nothing read here is trusted: anything malformed is refused with `None`, and

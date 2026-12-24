@@ -102,10 +102,10 @@ pub fn tool_result(hits: &[Hit]) -> String {
         }
         out.push_str(&format!(
             "{{\"title\":\"{}\",\"url\":\"{}\",\"publishedDate\":\"{}\",\"text\":\"{}\"}}",
-            field(&hit.title),
-            field(&hit.url),
-            field(&hit.published),
-            field(&hit.text),
+            escaped_field(&hit.title),
+            escaped_field(&hit.url),
+            escaped_field(&hit.published),
+            escaped_field(&hit.text),
         ));
     }
     out.push(']');
@@ -121,10 +121,21 @@ pub fn source_line(hit: &Hit) -> String {
     }
 }
 
+/// Drop any copy of the search key from a failure reason: a service may echo the
+/// credential it was given, and it must not reach a note, a tool result or the
+/// transcript.
+pub fn redact(reason: String, key: &str) -> String {
+    if key.is_empty() {
+        reason
+    } else {
+        reason.replace(key, "[redacted]")
+    }
+}
+
 /// A JSON string body for text that came from the service: control characters
 /// are not allowed in a JSON string, so they become spaces rather than refuse the
 /// whole result.
-fn field(text: &str) -> String {
+fn escaped_field(text: &str) -> String {
     let clean: String = text
         .chars()
         .map(|c| {
@@ -139,8 +150,8 @@ fn field(text: &str) -> String {
 }
 
 /// What a failed search is reported as, for the note and the tool result alike.
-/// The credential never appears: curl never echoes a header and nothing here
-/// prints the configuration.
+/// Redact it with `redact` before it leaves the exchange: the service's words may
+/// echo the key it was given.
 pub fn failure_message(exit: Option<i32>, stderr: &str, body: &str, via_proxy: bool) -> String {
     if crate::sandbox::is_sandbox_failure(stderr) {
         return crate::sandbox::sandbox_error(stderr);
@@ -273,14 +284,19 @@ mod tests {
     #[test]
     fn a_refused_key_is_named_as_the_environment_variable_never_printed() {
         let secret = "exa_secret_value_123";
-        let msg = failure_message(
-            Some(22),
-            "curl: (22) The requested URL returned error: 401\n",
-            r#"{"error":"Unauthorized"}"#,
-            false,
+        // A service may echo the key it was given in its error text; the reason the
+        // panel shows must have it redacted.
+        let msg = redact(
+            failure_message(
+                Some(22),
+                "curl: (22) The requested URL returned error: 401\n",
+                r#"{"error":"rejected key exa_secret_value_123"}"#,
+                false,
+            ),
+            secret,
         );
         assert!(msg.contains("401"), "{msg}");
-        assert!(msg.contains("Unauthorized"), "{msg}");
+        assert!(msg.contains("rejected"), "{msg}");
         assert!(msg.contains(KEY_VAR), "the fix must be named: {msg}");
         assert!(!msg.contains(secret), "the key must never appear: {msg}");
     }

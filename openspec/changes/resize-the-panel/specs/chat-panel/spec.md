@@ -40,3 +40,25 @@ The size SHALL live only as long as the process.
 
 - **WHEN** the box is made bigger on an output that cannot hold it
 - **THEN** it stops at the size that fits, and nothing is drawn outside the output
+
+
+### Requirement: The pinch follows the fingers and never outruns the pointer
+
+A two-finger pinch SHALL report the scale since its `begin` (the protocol's `update`
+scale is absolute, not a step), and the box SHALL be that scale times the box size the
+gesture began at. Updates SHALL be coalesced to one resize per frame, so a touchpad's
+event rate does not rebuild the buffer per event. While the gesture is in flight the
+whole surface SHALL take pointer input, the shadow margin and gap included, and take
+the two cards back when the fingers lift. A shrinking pinch SHALL stop at the smallest
+size whose surface still holds the pointer: the pointer does not move during a pinch,
+and a surface that shrinks past it hands the rest of the gesture to the window below.
+
+#### Scenario: A pinch does not compound its own updates
+
+- **WHEN** the gesture sends two updates whose scale is 1.1 each
+- **THEN** the box is 1.1 times the size the gesture began at, not 1.21
+
+#### Scenario: The pinch shrinks past the pointer
+
+- **WHEN** a shrinking pinch would leave the pointer outside the surface
+- **THEN** the box stops at the size that still holds the pointer, and no window below takes the gesture
