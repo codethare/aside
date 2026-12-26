@@ -47,8 +47,8 @@ layerrule = no_anim, aside
 ```
 
 Configuration is optional: `~/.config/aside/config.toml` with flat `key = "value"`
-lines, and seven keys — `model`, `base_url`, `proxy`, `font_size`, `font_family`,
-`animations` and `instructions`:
+lines, and eight keys — `model`, `base_url`, `proxy`, `font_size`, `font_family`,
+`animations`, `instructions` and `instructions_file`:
 
 ```toml
 model = "deepseek/deepseek-v4.1-flash"
@@ -57,6 +57,7 @@ font_family = "Noto Sans Mono"    # a name nothing provides falls back to the ch
 animations = "true"               # "false" skips the opening, the growth, the closing and the particle exit
 instructions = "Answer in Chinese."          # the reader's own constraints: one
 instructions = "At most three sentences."    # rule a line, joined in this order
+# instructions_file = "~/rules.md"              # or read the rules from a file; not with `instructions`
 ```
 
 The configuration is read once at startup: a changed size needs a new run, or
@@ -65,8 +66,12 @@ The configuration is read once at startup: a changed size needs a new run, or
 `instructions` is what an `AGENTS.md` is for a coding agent: every request leads with
 them as a `system` message, so a question and its follow-ups all answer under the same
 rules, and the panel never draws them. The key may repeat — the lines join in file
-order with a newline — and it is the only key that may. An empty line, or more than
-8000 characters in total, is refused with the file and the line rather than cut.
+order with a newline — and it is the only key that may. Alternatively,
+`instructions_file` names one file whose trimmed raw text is the instructions: `#`,
+quotes and line breaks in that file are literal, `~/` resolves in `$HOME`, a relative
+path resolves beside `config.toml`, an absolute path is read as written, and the two
+keys cannot both be set. An empty text, or more than 8000 characters in total, is
+refused with the file and the line rather than cut.
 
 A size that is not a size is an error naming the file and the line, and nothing
 opens. The credential is environment-only:

@@ -16,8 +16,9 @@ change.
 ## Product rules
 
    **Nothing on disk.** No history, no cache, no state directory, no log file.
-   Apart from the configuration (never written) and the system fonts it draws
-   with, the panel opens no file. See
+   Apart from the configuration (never written), an instructions file the
+   configuration names (never written), and the system fonts it draws with, the
+   panel opens no file. See
    `specs/ephemeral-conversation`.
 2. **The provider request runs sandboxed.** One `curl` inside one `bwrap`, with
    the network and nothing else, and the credential on stdin rather than in

@@ -4,7 +4,7 @@
 //! The credential never reaches a command line: it is written into the curl
 //! configuration, which the child reads from stdin.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash";
@@ -36,7 +36,7 @@ pub struct Config {
     /// the sandbox it is the only way to use a proxy at all — `--clearenv`
     /// keeps `http_proxy` and friends out.
     pub proxy: Option<String>,
-    /// The reader's own constraints on the model, from the `instructions` key: sent as
+    /// The reader's own constraints on the model, from the `instructions` or `instructions_file` key: sent as
     /// the leading `system` message of every request, and never drawn.
     pub instructions: Option<String>,
 }
@@ -148,7 +148,7 @@ pub fn api_key() -> Option<String> {
     std::env::var(KEY_VAR).ok().filter(|k| !k.trim().is_empty())
 }
 
-fn read_config(path: &std::path::Path) -> Result<Vec<(String, String)>, ConfigError> {
+fn read_config(path: &Path) -> Result<Vec<(String, String)>, ConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         // Absence is not an error: the environment may carry everything.
@@ -161,15 +161,103 @@ fn read_config(path: &std::path::Path) -> Result<Vec<(String, String)>, ConfigEr
             });
         }
     };
-    parse_config(&text).map_err(|(line, message)| ConfigError {
+    let mut pairs = parse_config(&text).map_err(|(line, message)| ConfigError {
         path: path.to_path_buf(),
         line,
         message,
-    })
+    })?;
+    let Some(index) = pairs.iter().position(|(k, _)| k == "instructions_file") else {
+        return Ok(pairs);
+    };
+    // parse_config is the judge of the syntax; the key's line is the one line that names
+    // it, found the same way the parser reads a line.
+    let line = text
+        .lines()
+        .enumerate()
+        .find_map(|(i, raw)| {
+            let (key, _) = config_content(raw).split_once('=')?;
+            (key.trim() == "instructions_file").then_some(i + 1)
+        })
+        .unwrap_or(1);
+    let target = resolve_instructions_path(
+        &pairs[index].1,
+        path.parent().unwrap_or_else(|| Path::new(".")),
+        std::env::var_os("HOME").as_deref(),
+    )
+    .map_err(|message| ConfigError {
+        path: path.to_path_buf(),
+        line,
+        message,
+    })?;
+    let raw = std::fs::read_to_string(&target).map_err(|e| ConfigError {
+        path: path.to_path_buf(),
+        line,
+        message: format!("cannot read instructions file {}: {e}", target.display()),
+    })?;
+    // The file is raw text: only its surrounding whitespace is not part of the rules.
+    // The file is raw text: only its surrounding whitespace is not part of the rules.
+    // Leading whitespace still counts for line numbers: drop it but remember how many
+    // lines it occupied.
+    let trimmed = raw.trim_start();
+    let line_offset = raw[..raw.len() - trimmed.len()].matches('\n').count();
+    let content = trimmed.trim_end();
+    if content.is_empty() {
+        return Err(ConfigError {
+            path: target,
+            line: 1,
+            message: "`instructions` must say something: an empty rule constrains nothing"
+                .to_string(),
+        });
+    }
+    let mut rules = 0usize;
+    // Count the real string (a CRLF is two characters) while keeping its line numbers.
+    for (i, segment) in content.split_inclusive('\n').enumerate() {
+        rules += segment.chars().count();
+        if rules > INSTRUCTIONS_MAX {
+            return Err(ConfigError {
+                path: target,
+                line: line_offset + i + 1,
+                message: format!(
+                    "`instructions` is longer than {INSTRUCTIONS_MAX} characters: {rules} with this line"
+                ),
+            });
+        }
+    }
+    pairs.remove(index);
+    pairs.push(("instructions".to_string(), content.to_string()));
+    Ok(pairs)
+}
+
+/// Resolve the path in `instructions_file`: `~/` in `$HOME`, a relative path beside the
+/// config file, an absolute path as written. A relative path would otherwise depend on
+/// the working directory the compositor started the panel in.
+fn resolve_instructions_path(
+    value: &str,
+    config_dir: &Path,
+    home: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, String> {
+    if let Some(rest) = value.strip_prefix("~/") {
+        let home =
+            home.ok_or_else(|| format!("cannot expand `{value}`: HOME is not set for the panel"))?;
+        return Ok(Path::new(home).join(rest));
+    }
+    let path = Path::new(value);
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(config_dir.join(path))
+    }
+}
+
+/// One configuration line without its `#` comment and surrounding whitespace; blank
+/// and comment lines come back empty.
+fn config_content(raw: &str) -> &str {
+    raw.split('#').next().unwrap_or("").trim()
 }
 
 /// Flat `key = "value"` lines with `#` comments. `model`, `base_url`, `proxy`,
-/// `font_size`, `font_family` and `animations` are the only known keys; anything else
+/// `font_size`, `font_family`, `animations`, `instructions` and `instructions_file`
+/// are the only known keys; anything else
 /// is an error
 /// rather than a silent shrug, so a typo cannot quietly change nothing. A size is
 /// validated here, where its line number is known.
@@ -179,9 +267,13 @@ pub fn parse_config(text: &str) -> Result<Vec<(String, String)>, (usize, String)
     // line that crossed the cap rather than silently cut.
     let mut rules = 0usize;
     let mut rule_lines = 0usize;
+    // Which of the two instructions keys has been seen, and where: they are mutually
+    // exclusive and only `instructions` may repeat.
+    let mut inline_line: Option<usize> = None;
+    let mut file_line: Option<usize> = None;
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
-        let s = raw.split('#').next().unwrap_or("").trim();
+        let s = config_content(raw);
         if s.is_empty() {
             continue;
         }
@@ -226,6 +318,15 @@ pub fn parse_config(text: &str) -> Result<Vec<(String, String)>, (usize, String)
                 out.push((key.to_string(), value));
             }
             "instructions" => {
+                if let Some(first) = file_line {
+                    return Err((
+                        line,
+                        format!(
+                            "`instructions` and `instructions_file` cannot both be set: `instructions_file` is on line {first}"
+                        ),
+                    ));
+                }
+                inline_line = inline_line.or(Some(line));
                 if value.trim().is_empty() {
                     return Err((
                         line,
@@ -243,6 +344,31 @@ pub fn parse_config(text: &str) -> Result<Vec<(String, String)>, (usize, String)
                         ),
                     ));
                 }
+                out.push((key.to_string(), value));
+            }
+            "instructions_file" => {
+                if value.trim().is_empty() {
+                    return Err((
+                        line,
+                        "`instructions_file` must name a file: an empty path reads nothing"
+                            .to_string(),
+                    ));
+                }
+                if let Some(first) = file_line {
+                    return Err((
+                        line,
+                        format!("`instructions_file` may appear only once: first on line {first}"),
+                    ));
+                }
+                if let Some(inline) = inline_line {
+                    return Err((
+                        line,
+                        format!(
+                            "`instructions_file` and `instructions` cannot both be set: `instructions` is on line {inline}"
+                        ),
+                    ));
+                }
+                file_line = Some(line);
                 out.push((key.to_string(), value));
             }
             "model" | "base_url" | "proxy" | "font_family" => {
@@ -777,6 +903,190 @@ mod tests {
         let none =
             resolve(Some("m"), Some("https://x"), Some("socks5h://p"), &[]).expect("resolves");
         assert_eq!(none.instructions, None);
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aside-config-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    /// Rules kept in a file bypass the config's quoting and comment syntax entirely.
+    #[test]
+    fn instructions_file_is_one_quoted_path() {
+        let one = parse_config("instructions_file = \"rules.md\"\n").expect("a path");
+        assert_eq!(
+            one,
+            vec![("instructions_file".to_string(), "rules.md".to_string())]
+        );
+        for text in [
+            "instructions_file = \"\"\n",
+            "instructions_file = \"   \"\n",
+        ] {
+            let (line, message) = parse_config(text).expect_err("empty path");
+            assert_eq!(line, 1, "{message}");
+            assert!(message.contains("instructions_file"), "{message}");
+        }
+        let twice = "instructions_file = \"a.md\"\ninstructions_file = \"b.md\"\n";
+        let (line, message) = parse_config(twice).expect_err("one path only");
+        assert_eq!(line, 2, "the second path: {message}");
+        assert!(message.contains("instructions_file"), "{message}");
+    }
+
+    /// One source of rules: inline lines or a file, never both, and the error names the
+    /// key that came second.
+    #[test]
+    fn instructions_and_instructions_file_refuse_each_other() {
+        for (text, line) in [
+            (
+                "instructions = \"Be brief.\"\ninstructions_file = \"rules.md\"\n",
+                2,
+            ),
+            (
+                "instructions_file = \"rules.md\"\ninstructions = \"Be brief.\"\n",
+                2,
+            ),
+        ] {
+            let (got, message) = parse_config(text).expect_err("both keys");
+            assert_eq!(got, line, "{message}");
+            assert!(
+                message.contains("instructions_file") && message.contains("instructions"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_config_replaces_instructions_file_with_its_text() {
+        let dir = temp_dir("read");
+        let rules_path = dir.join("rules.md");
+        let abs = rules_path.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            dir.join("config.toml"),
+            format!("instructions_file = \"{abs}\"\n"),
+        )
+        .expect("config");
+        let rules = "# Rules\n\nAnswer \"plainly\": keep # signs.\n";
+        std::fs::write(&rules_path, rules).expect("rules");
+        let pairs = read_config(&dir.join("config.toml")).expect("reads");
+        assert_eq!(
+            pairs,
+            vec![(
+                "instructions".to_string(),
+                "# Rules\n\nAnswer \"plainly\": keep # signs.".to_string()
+            )],
+            "the file's trimmed text becomes the instructions, no instructions_file entry"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_config_finds_a_relative_instructions_file_beside_the_config() {
+        let dir = temp_dir("relative");
+        std::fs::write(
+            dir.join("config.toml"),
+            "instructions_file = \"rules.md\"\n",
+        )
+        .expect("config");
+        std::fs::write(dir.join("rules.md"), "Be brief.").expect("rules");
+        let pairs = read_config(&dir.join("config.toml")).expect("reads");
+        assert_eq!(
+            pairs,
+            vec![("instructions".to_string(), "Be brief.".to_string())]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instructions_file_paths_resolve_next_to_the_config_in_home_or_as_written() {
+        let home = std::path::Path::new("/home/reader");
+        let beside = std::path::Path::new("/conf/aside");
+        assert_eq!(
+            resolve_instructions_path("rules.md", beside, Some(home.as_os_str())),
+            Ok(std::path::PathBuf::from("/conf/aside/rules.md"))
+        );
+        assert_eq!(
+            resolve_instructions_path("~/rules.md", beside, Some(home.as_os_str())),
+            Ok(std::path::PathBuf::from("/home/reader/rules.md"))
+        );
+        assert_eq!(
+            resolve_instructions_path("/etc/rules.md", beside, Some(home.as_os_str())),
+            Ok(std::path::PathBuf::from("/etc/rules.md"))
+        );
+        let message = resolve_instructions_path("~/rules.md", beside, None)
+            .expect_err("no HOME to expand ~ in");
+        assert!(message.contains("HOME"), "{message}");
+    }
+
+    #[test]
+    fn instructions_file_errors_name_the_file_and_the_line() {
+        let dir = temp_dir("errors");
+        let config = dir.join("config.toml");
+        std::fs::write(
+            &config,
+            "model = \"m\"\ninstructions_file = \"missing.md\"\n",
+        )
+        .expect("config");
+        let e = read_config(&config).expect_err("missing file");
+        assert_eq!(e.path, config, "the config file names the key");
+        assert_eq!(e.line, 2);
+        assert!(e.message.contains("missing.md"), "{}", e.message);
+
+        std::fs::write(&config, "instructions_file = \"empty.md\"\n").expect("config");
+        std::fs::write(dir.join("empty.md"), "  \n").expect("empty");
+        let e = read_config(&config).expect_err("empty file");
+        assert_eq!(e.path, dir.join("empty.md"));
+        assert_eq!(e.line, 1);
+        assert!(e.message.contains("instructions"), "{}", e.message);
+
+        std::fs::write(&config, "instructions_file = \"long.md\"\n").expect("config");
+        let first = "a".repeat(INSTRUCTIONS_MAX - 10);
+        std::fs::write(
+            dir.join("long.md"),
+            format!("{first}\n{}\n", "b".repeat(20)),
+        )
+        .expect("long");
+        let e = read_config(&config).expect_err("over the cap");
+        assert_eq!(e.path, dir.join("long.md"));
+        assert_eq!(e.line, 2, "the line that crossed it: {}", e.message);
+        assert!(e.message.contains("8000"), "{}", e.message);
+
+        std::fs::write(&config, "instructions_file = \"at.md\"\n").expect("config");
+        std::fs::write(dir.join("at.md"), "a".repeat(INSTRUCTIONS_MAX)).expect("at cap");
+        let pairs = read_config(&config).expect("exactly at the cap");
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0, "instructions");
+        assert_eq!(pairs[0].1.chars().count(), INSTRUCTIONS_MAX);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cap counts the real string (CRLF is two characters) and names the physical
+    /// line in the file, even when leading blank lines were trimmed.
+    #[test]
+    fn instructions_file_cap_counts_crlf_and_reports_physical_lines() {
+        let dir = temp_dir("crlf");
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "instructions_file = \"rules.md\"\n").expect("config");
+
+        // 7998 + CRLF + 1 = 8001 characters, though stripping CRLF would suggest 8000.
+        let over = format!("{}\r\nb", "a".repeat(INSTRUCTIONS_MAX - 2));
+        std::fs::write(dir.join("rules.md"), &over).expect("rules");
+        let e = read_config(&config).expect_err("over the cap despite CRLF");
+        assert_eq!(e.path, dir.join("rules.md"));
+        assert_eq!(e.line, 2, "the CRLF line: {}", e.message);
+
+        // Leading blank lines are trimmed from the rules but still count as lines.
+        let first = "a".repeat(INSTRUCTIONS_MAX - 10);
+        std::fs::write(
+            dir.join("rules.md"),
+            format!("\n\n{first}\n{}\n", "b".repeat(20)),
+        )
+        .expect("rules");
+        let e = read_config(&config).expect_err("over the cap after blank lines");
+        assert_eq!(e.path, dir.join("rules.md"));
+        assert_eq!(e.line, 4, "physical line 4, not line 2: {}", e.message);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

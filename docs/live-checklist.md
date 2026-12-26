@@ -183,6 +183,13 @@ bind=SUPER,A   # substitute your compositor's binding syntax
    they were written. Ask a follow-up: the rules still apply. Empty the value, or set
    more than 8000 characters: it refuses to start with one line naming the file and the
    line, instead of opening with part of the rules applied. Nothing of them is drawn.
+7c2. Put the same rules in a file and set `instructions_file = "~/rules.md"` instead of
+   the `instructions` lines, with `#`, quotes and blank lines in the file: the answers
+   follow the file's text as written. A relative path resolves beside `config.toml`
+   and an absolute path as written; a path that does not exist refuses to start naming
+   the config file and the line; both keys at once refuse too; a file of 8000
+   characters is accepted, one more is refused naming the file and the over-limit
+   line; the file is never written.
 7d. Put `animations = "false"` in the config: summon, ask, close — each is one
    frame, with no spreading line, no unfolding card and no collapse; a slow request
    still lights the rim. `animations = "sometimes"` refuses to start, naming the

@@ -300,6 +300,8 @@ lines, with
 .IR animations
 and
 .I instructions
+and
+.I instructions_file
 are recognised.  A
 .I font_size
 outside 8 to 72 logical pixels is an error naming the file and the line, and the
@@ -314,14 +316,22 @@ or
 and
 .B false
 skips the opening, the growth and the closing while keeping the light on the rim
-and the scroll indicator.  .I instructions
+and the scroll indicator.
+.I instructions
 may appear more than once: its lines are joined in file order with a newline, and
 sent as the first message of every request, of role
 .BR system ,
 so the model answers under them on a follow-up too.  They are drawn nowhere.  An
 empty line, or more than 8000 characters in total, is an error naming the file and
-the line: the panel refuses rather than sending part of them.  No credential may be stored
-here.
+the line: the panel refuses rather than sending part of them.
+.I instructions_file
+names one file whose trimmed raw text is the instructions instead: `#`, quotes and
+line breaks in it are literal,
+.I ~/
+resolves in HOME, a relative path beside the config file, an absolute path as
+written, and it cannot be combined with
+.I instructions .
+No credential may be stored here.
 .SH EXIT STATUS
 .TP
 .B 0
