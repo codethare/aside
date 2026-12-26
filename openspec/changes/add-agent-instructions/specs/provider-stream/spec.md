@@ -48,7 +48,7 @@ turn of the conversation. With the key absent, the body SHALL be exactly the bod
 panel sent before this key existed.
 
 An `instructions` whose text is empty or only whitespace SHALL be refused, and so SHALL
-a total longer than 2000 characters; either is reported with the file and the line and
+a total longer than 8000 characters; either is reported with the file and the line and
 the panel MUST NOT open. The instructions SHALL NOT be drawn in the panel.
 
 #### Scenario: The rules lead every request
@@ -73,7 +73,7 @@ the panel MUST NOT open. The instructions SHALL NOT be drawn in the panel.
 
 #### Scenario: Too long is refused, not cut
 
-- **WHEN** the instructions add up to more than 2000 characters
+- **WHEN** the instructions add up to more than 8000 characters
 - **THEN** the panel reports the file and the line of the value that crossed the limit and does not open
 
 #### Scenario: The panel does not show them

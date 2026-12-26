@@ -22,10 +22,10 @@ pub const SPEED_LIMIT: u32 = 1;
 pub const SPEED_TIME_S: u32 = 30;
 pub const MAX_TIME_S: u32 = 300;
 
-/// How much room the reader's own constraints get: enough for a page of rules, short
+/// How much room the reader's own constraints get: enough for several pages of rules, short
 /// enough that a config file cannot quietly become the prompt. Past it the panel refuses
 /// rather than cutting the last rule the reader wrote.
-pub const INSTRUCTIONS_MAX: usize = 2000;
+pub const INSTRUCTIONS_MAX: usize = 8000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -747,7 +747,7 @@ mod tests {
         );
         let (line, message) = parse_config(&text).expect_err("past the cap");
         assert_eq!(line, 2, "the line that crossed the cap: {message}");
-        assert!(message.contains("2000"), "{message}");
+        assert!(message.contains("8000"), "{message}");
         // Exactly at the cap is allowed: the limit is a limit, not a guess.
         let at = "a".repeat(INSTRUCTIONS_MAX);
         assert!(parse_config(&format!("instructions = \"{at}\"\n")).is_ok());

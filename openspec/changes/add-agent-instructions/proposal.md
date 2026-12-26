@@ -19,7 +19,7 @@ question the transcript shows and the provider's cache re-reads.
   question that started the exchange.
 - **Nothing is sent when the key is absent.** The body is byte-for-byte what it was,
   so an unchanged configuration makes an unchanged request.
-- **An empty value, or more than 2000 characters in total, is refused** with the file
+- **An empty value, or more than 8000 characters in total, is refused** with the file
   and the line — a silent no-op and a silently truncated set of rules are both worse
   than not starting.
 

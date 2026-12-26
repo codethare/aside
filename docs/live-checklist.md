@@ -181,7 +181,7 @@ bind=SUPER,A   # substitute your compositor's binding syntax
    and ask something: the answer is Chinese and short. Add a second `instructions`
    line — the second rule holds as well: both are in the request, joined in the order
    they were written. Ask a follow-up: the rules still apply. Empty the value, or set
-   more than 2000 characters: it refuses to start with one line naming the file and the
+   more than 8000 characters: it refuses to start with one line naming the file and the
    line, instead of opening with part of the rules applied. Nothing of them is drawn.
 7d. Put `animations = "false"` in the config: summon, ask, close — each is one
    frame, with no spreading line, no unfolding card and no collapse; a slow request

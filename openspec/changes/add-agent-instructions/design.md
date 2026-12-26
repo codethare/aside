@@ -40,7 +40,7 @@ wrote before, byte for byte; a reader who does not set the key cannot have their
 request changed by this feature. The zero case is worth a test precisely because it is
 the case every existing user is in.
 
-**4. Refused, not truncated, at 2000 characters, and an empty value is an error.**
+**4. Refused, not truncated, at 8000 characters, and an empty value is an error.**
 Both mistakes are silent otherwise: an empty `instructions` would look like it was
 applied, and a truncated one would drop exactly the last rule the reader wrote. The
 config path already reports `file:line` and exits 2, so the cost of being strict is one

@@ -2,9 +2,10 @@
 
 ## 1. The key
 
-- [x] 1.1 `parse_config` accepts `instructions`, once or repeated, and refuses an empty one and a total that crosses 2000 characters at the line that crossed it — verify: tests assert one line is accepted, a second `instructions` line is kept as its own entry, `""` and `"   "` are refused with their line, and a value whose addition passes the cap is refused at that line
+- [x] 1.1 `parse_config` accepts `instructions`, once or repeated, and refuses an empty one and a total that crosses 8000 characters at the line that crossed it — verify: tests assert one line is accepted, a second `instructions` line is kept as its own entry, `""` and `"   "` are refused with their line, and a value whose addition passes the cap is refused at that line
 - [x] 1.2 `resolve` joins the lines in file order with a newline into `Config::instructions` — verify: a test resolves a file with two `instructions` lines and reads the two joined by one `\n`, and a file without the key resolves to `None`
 - [x] 1.3 No other key starts accepting a repeat — verify: resolving a file with two `model` lines still reads the first
+- [x] 1.4 Raise the cap to 8000 characters — verify: a file whose instructions total exactly 8000 characters is accepted and one that crosses it is refused at the line that crossed it
 
 ## 2. The request
 

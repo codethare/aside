@@ -66,7 +66,7 @@ The configuration is read once at startup: a changed size needs a new run, or
 them as a `system` message, so a question and its follow-ups all answer under the same
 rules, and the panel never draws them. The key may repeat — the lines join in file
 order with a newline — and it is the only key that may. An empty line, or more than
-2000 characters in total, is refused with the file and the line rather than cut.
+8000 characters in total, is refused with the file and the line rather than cut.
 
 A size that is not a size is an error naming the file and the line, and nothing
 opens. The credential is environment-only:
